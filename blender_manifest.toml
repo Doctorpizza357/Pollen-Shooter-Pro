@@ -1,0 +1,24 @@
+schema_version = "1.0.0"
+
+# Keep the package ID stable for existing installations and saved scenes.
+id = "pollen_shooter_pro"
+version = "2.1.1"
+name = "Projectile Shooter Pro"
+tagline = "Shoot-on-the-move ballistic solving, projectile bursts, and auto-lead turret tracking"
+maintainer = "Tomas Bentolila"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = [
+"SPDX:GPL-3.0-or-later",
+]
+
+tags = [
+"Physics",
+"Animation",
+"3D View",
+]
+
+[permissions]
+files = "Save and load reusable shooter presets as JSON files"

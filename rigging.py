@@ -9,11 +9,6 @@ DEFAULT_MUZZLE_NAME = "Projectile_Muzzle"
 DEFAULT_TARGET_NAME = "Projectile_Target"
 DEFAULT_PROJECTILE_NAME = "Projectile_Template"
 
-LEGACY_LEAD_TARGET_NAMES = ("Pollen_Lead_Target",)
-LEGACY_MUZZLE_NAMES = ("Pollen_Muzzle",)
-LEGACY_TARGET_NAMES = ("Pollen_Target",)
-LEGACY_PROJECTILE_NAMES = ("Pollen_Projectile",)
-
 _IS_SAMPLING = False
 _EVAL_POS_CACHE = {}
 
@@ -30,15 +25,22 @@ def _first_object_by_prefixes(prefixes, mesh_only=False, exclude=()):
 
 
 def is_lead_target(obj):
-    return obj is not None and obj.name in (LEAD_TARGET_NAME,) + LEGACY_LEAD_TARGET_NAMES
+    return obj is not None and (
+        obj.get("projectile_robot_lead_target") is not None
+        or obj.name == LEAD_TARGET_NAME
+    )
 
 
-def find_lead_target():
-    for name in (LEAD_TARGET_NAME,) + LEGACY_LEAD_TARGET_NAMES:
-        target = bpy.data.objects.get(name)
-        if target is not None:
-            return target
-    return None
+def find_lead_target(robot_id=properties.DEFAULT_ROBOT_ID):
+    if robot_id != properties.DEFAULT_ROBOT_ID:
+        return next(
+            (
+                obj for obj in bpy.data.objects
+                if obj.get("projectile_robot_lead_target") == robot_id
+            ),
+            None,
+        )
+    return bpy.data.objects.get(LEAD_TARGET_NAME)
 
 
 def ensure_default_muzzle(scene, settings):
@@ -49,15 +51,12 @@ def ensure_default_muzzle(scene, settings):
         return settings.muzzle_object
 
     muzzle = _first_object_by_prefixes(
-        ("Muzzle_emitter", "Muzzle_e", "Muzzle", DEFAULT_MUZZLE_NAME) + LEGACY_MUZZLE_NAMES,
+        ("Muzzle_emitter", "Muzzle_e", "Muzzle", DEFAULT_MUZZLE_NAME),
         exclude=(
             LEAD_TARGET_NAME,
             DEFAULT_TARGET_NAME,
             DEFAULT_PROJECTILE_NAME,
-        )
-        + LEGACY_LEAD_TARGET_NAMES
-        + LEGACY_TARGET_NAMES
-        + LEGACY_PROJECTILE_NAMES,
+        ),
     )
     if muzzle is None:
         muzzle = bpy.data.objects.get(DEFAULT_MUZZLE_NAME)
@@ -79,6 +78,23 @@ def ensure_default_muzzle(scene, settings):
     return muzzle
 
 
+def ensure_default_hood(scene, settings):
+    """Assign the named Shooter Hood when no hood object is selected."""
+    hood = settings.hood_object or bpy.data.objects.get("Shooter Hood")
+    if hood is None:
+        return None
+    if hood.name not in scene.objects:
+        scene.collection.objects.link(hood)
+    if settings.hood_object is None:
+        prev_sup = properties.SUPPRESS_UPDATES
+        properties.SUPPRESS_UPDATES = True
+        try:
+            settings.hood_object = hood
+        finally:
+            properties.SUPPRESS_UPDATES = prev_sup
+    return hood
+
+
 def ensure_default_target(scene, settings):
     """Auto-assign or create a real movable target empty."""
     if settings.target_object is not None and not is_lead_target(settings.target_object):
@@ -87,8 +103,8 @@ def ensure_default_target(scene, settings):
         return settings.target_object
 
     target = _first_object_by_prefixes(
-        ("Target", "Hive", "Goal", DEFAULT_TARGET_NAME) + LEGACY_TARGET_NAMES,
-        exclude=(LEAD_TARGET_NAME,) + LEGACY_LEAD_TARGET_NAMES,
+        ("Target", "Hive", "Goal", DEFAULT_TARGET_NAME),
+        exclude=(LEAD_TARGET_NAME,),
     )
     if target is None:
         target = bpy.data.objects.get(DEFAULT_TARGET_NAME)
@@ -99,7 +115,6 @@ def ensure_default_target(scene, settings):
             target.show_in_front = True
             muzzle = settings.muzzle_object or _first_object_by_prefixes(
                 ("Muzzle_emitter", "Muzzle_e", "Muzzle", DEFAULT_MUZZLE_NAME)
-                + LEGACY_MUZZLE_NAMES
             )
             if muzzle is not None:
                 target.location = muzzle.matrix_world.translation + Vector((0.0, 4.0, 1.5))
@@ -127,22 +142,17 @@ def ensure_default_projectile(scene, settings):
             "Projectile",
             "Fuel_Projectile",
             "Artifact_Projectile",
-            "Pollen.001",
-            "Pollen_ball",
-            "Pollen",
+            "Projectile.001",
+            "Projectile_ball",
             DEFAULT_PROJECTILE_NAME,
             "Sphere",
-        )
-        + LEGACY_PROJECTILE_NAMES,
+        ),
         mesh_only=True,
         exclude=(
             LEAD_TARGET_NAME,
             DEFAULT_TARGET_NAME,
             DEFAULT_MUZZLE_NAME,
-        )
-        + LEGACY_LEAD_TARGET_NAMES
-        + LEGACY_TARGET_NAMES
-        + LEGACY_MUZZLE_NAMES,
+        ),
     )
     if proj is None:
         import bmesh
@@ -169,7 +179,7 @@ def initialize_shooter_scene(context):
     """One-click setup creating Muzzle, Target, Projectile, Lead Target, and Rigid Body World."""
     from . import physics
     scene = context.scene
-    settings = scene.pollen_shooter_pro
+    settings = scene.projectile_shooter_pro
     prev_sup = properties.SUPPRESS_UPDATES
     properties.SUPPRESS_UPDATES = True
     try:
@@ -188,7 +198,7 @@ def initialize_shooter_scene(context):
 
 def resolve_scene_objects(scene):
     """Auto-populate missing Muzzle, Target, and Projectile references without nagging."""
-    settings = scene.pollen_shooter_pro
+    settings = scene.projectile_shooter_pro
     prev_sup = properties.SUPPRESS_UPDATES
     properties.SUPPRESS_UPDATES = True
     try:
@@ -196,6 +206,7 @@ def resolve_scene_objects(scene):
             settings.gn_object = bpy.data.objects.get("Ball_sim")
     finally:
         properties.SUPPRESS_UPDATES = prev_sup
+    ensure_default_hood(scene, settings)
     ensure_default_muzzle(scene, settings)
     ensure_default_target(scene, settings)
     ensure_default_projectile(scene, settings)
@@ -242,6 +253,21 @@ def find_velocity_reference(settings, muzzle):
             best = cur
         cur = cur.parent
     return best if best is not None else muzzle
+
+
+def _find_animated_velocity_reference(muzzle):
+    track_types = {"TRACK_TO", "DAMPED_TRACK", "LOCKED_TRACK"}
+    cur = muzzle.parent
+    while cur is not None:
+        if not any(constraint.type in track_types for constraint in cur.constraints):
+            has_location_animation = any(
+                curve.data_path == "location"
+                for curve in action_curves(cur)
+            )
+            if has_location_animation or has_non_fcurve_motion(cur):
+                return cur
+        cur = cur.parent
+    return None
 
 
 def has_non_fcurve_motion(obj):
@@ -343,28 +369,32 @@ def sample_world_matrices(context, objects, frames):
 
 def compute_burst_poses(context, scene, burst):
     """Compute per-shot launch poses, telemetry, status, warnings, and pose signature for a burst."""
-    settings = scene.pollen_shooter_pro
-    resolve_scene_objects(scene)
-    muzzle = settings.muzzle_object
-    target = burst.target_override or settings.target_object
+    settings = scene.projectile_shooter_pro
+    robot_id = burst.robot_id
+    config = properties.get_robot_config(settings, robot_id)
+    if robot_id == properties.DEFAULT_ROBOT_ID:
+        resolve_scene_objects(scene)
+    muzzle = config.muzzle_object
+    target = burst.target_override or config.target_object
     if muzzle is None or target is None:
-        raise RuntimeError("Click Initialize Shooter Scene first.")
+        if robot_id == properties.DEFAULT_ROBOT_ID:
+            raise RuntimeError("Click Initialize Shooter Scene first.")
+        raise RuntimeError("Assign a muzzle and target to robot '%s'." % config.name)
 
-    vel_ref = find_velocity_reference(settings, muzzle)
+    vel_ref = find_velocity_reference(config, muzzle)
+    animated_vel_ref = _find_animated_velocity_reference(muzzle)
+    if animated_vel_ref is vel_ref:
+        animated_vel_ref = None
     fps = float(scene.render.fps) / float(scene.render.fps_base)
     gravity = Vector(scene.gravity)
-    aim_mode = settings.aim_mode if burst.aim_mode == "INHERIT" else burst.aim_mode
-    target_entry_angle = (
-        float(settings.target_entry_angle)
-        if burst.aim_mode == "INHERIT"
-        else float(burst.target_entry_angle)
-    )
+    aim_mode = burst.aim_mode
+    target_entry_angle = float(burst.target_entry_angle)
     limits = {
-        "enabled": settings.use_hardware_limits,
-        "min_speed": settings.min_speed,
-        "max_speed": settings.max_speed,
-        "min_angle": settings.min_angle,
-        "max_angle": settings.max_angle,
+        "enabled": config.use_hardware_limits,
+        "min_speed": config.min_speed,
+        "max_speed": config.max_speed,
+        "min_angle": config.min_angle,
+        "max_angle": config.max_angle,
     }
 
     first_fire = int(burst.frame)
@@ -378,7 +408,11 @@ def compute_burst_poses(context, scene, burst):
         sample_frames.append(f - 1)
         sample_frames.append(f)
 
-    sampled = sample_world_matrices(context, (muzzle, vel_ref, target), sample_frames)
+    sampled = sample_world_matrices(
+        context,
+        (muzzle, vel_ref, animated_vel_ref, target),
+        sample_frames,
+    )
     poses = []
     warnings = []
     worst_status = "OK"
@@ -399,6 +433,17 @@ def compute_burst_poses(context, scene, burst):
         target_prev = sampled[fire - 1][target.name].translation
 
         robot_vel = (vel_now - vel_prev) * fps
+        if animated_vel_ref is not None:
+            fallback_vel_now = sampled[fire][animated_vel_ref.name].translation
+            fallback_vel_prev = sampled[fire - 1][animated_vel_ref.name].translation
+            fallback_robot_vel = (fallback_vel_now - fallback_vel_prev) * fps
+            if robot_vel.length < 1e-4 and fallback_robot_vel.length >= 1e-4:
+                robot_vel = fallback_robot_vel
+                warnings.append(
+                    "Velocity reference '%s' did not move for this shot; using moving parent '%s' "
+                    "for shot compensation."
+                    % (vel_ref.name, animated_vel_ref.name)
+                )
         target_vel = (target_now - target_prev) * fps
         p0 = muzzle_mat.translation + Vector((0.0, 0.0, float(burst.height_offset)))
         delta = target_now - p0
@@ -451,29 +496,48 @@ def compute_burst_poses(context, scene, burst):
     return poses, worst_status, list(dict.fromkeys(warnings)), signature
 
 
-def get_or_create_lead_target(scene):
+def get_or_create_lead_target(scene, robot_id=properties.DEFAULT_ROBOT_ID):
     """Return an existing lead target or create a new generic one."""
     from . import preview
-    empty = find_lead_target()
+    empty = find_lead_target(robot_id)
     if empty is None:
-        empty = bpy.data.objects.new(LEAD_TARGET_NAME, None)
+        name = (
+            LEAD_TARGET_NAME
+            if robot_id == properties.DEFAULT_ROBOT_ID
+            else "%s_%s" % (LEAD_TARGET_NAME, robot_id)
+        )
+        empty = bpy.data.objects.new(name, None)
         empty.empty_display_type = "SPHERE"
         empty.empty_display_size = 0.25
         empty.show_in_front = True
         empty.hide_render = True
+        if robot_id != properties.DEFAULT_ROBOT_ID:
+            empty["projectile_robot_lead_target"] = robot_id
         col = preview.get_preview_collection(scene)
         col.objects.link(empty)
     return empty
 
 
-def sync_lead_target(context, scene):
+def sync_lead_target(context, scene, robot_id=None):
     """Keyframe the lead target smoothly across bursts with anti-flip clamping."""
-    settings = scene.pollen_shooter_pro
+    settings = scene.projectile_shooter_pro
+    if robot_id is None:
+        robot_ids = {burst.robot_id for burst in settings.bursts}
+        for item_robot_id in robot_ids:
+            if (
+                item_robot_id != properties.DEFAULT_ROBOT_ID
+                and properties.get_robot_profile(settings, item_robot_id) is None
+            ):
+                continue
+            sync_lead_target(context, scene, item_robot_id)
+        return
     if not settings.sync_lead_target:
         return
-    resolve_scene_objects(scene)
-    muzzle = settings.muzzle_object
-    default_target = settings.target_object
+    config = properties.get_robot_config(settings, robot_id)
+    if robot_id == properties.DEFAULT_ROBOT_ID:
+        resolve_scene_objects(scene)
+    muzzle = config.muzzle_object
+    default_target = config.target_object
     if muzzle is None or default_target is None or is_lead_target(default_target):
         return
 
@@ -481,7 +545,16 @@ def sync_lead_target(context, scene):
     blend_frames = prefs.lead_blend_frames if prefs else 6
     max_lead_rad = math.radians(prefs.lead_max_angle if prefs else 75.0)
 
-    empty = get_or_create_lead_target(scene)
+    empty = config.lead_target_object if robot_id != properties.DEFAULT_ROBOT_ID else None
+    if empty is None:
+        empty = get_or_create_lead_target(scene, robot_id)
+        if robot_id != properties.DEFAULT_ROBOT_ID:
+            prev_sup = properties.SUPPRESS_UPDATES
+            properties.SUPPRESS_UPDATES = True
+            try:
+                config.lead_target_object = empty
+            finally:
+                properties.SUPPRESS_UPDATES = prev_sup
     if empty.animation_data:
         old_action = empty.animation_data.action
         empty.animation_data_clear()
@@ -491,7 +564,10 @@ def sync_lead_target(context, scene):
     # Park empty on default target before sampling to avoid rotational feedback
     empty.location = default_target.matrix_world.translation.copy()
 
-    bursts_sorted = sorted(settings.bursts, key=lambda b: int(b.frame))
+    bursts_sorted = sorted(
+        (b for b in settings.bursts if b.robot_id == robot_id),
+        key=lambda b: int(b.frame),
+    )
     burst_entries = []
     anchor_frames = set()
     anchor_targets = {}
@@ -582,11 +658,11 @@ def sync_lead_target(context, scene):
         fc.update()
 
 
-def record_eval_position(scene_name, frame, vel_pos, target_pos):
+def record_eval_position(scene_name, frame, vel_pos, target_pos, robot_id=properties.DEFAULT_ROBOT_ID):
     if len(_EVAL_POS_CACHE) > 512:
         _EVAL_POS_CACHE.clear()
-    _EVAL_POS_CACHE[(scene_name, int(frame))] = (vel_pos.copy(), target_pos.copy())
+    _EVAL_POS_CACHE[(scene_name, robot_id, int(frame))] = (vel_pos.copy(), target_pos.copy())
 
 
-def get_cached_eval_position(scene_name, frame):
-    return _EVAL_POS_CACHE.get((scene_name, int(frame)))
+def get_cached_eval_position(scene_name, frame, robot_id=properties.DEFAULT_ROBOT_ID):
+    return _EVAL_POS_CACHE.get((scene_name, robot_id, int(frame)))

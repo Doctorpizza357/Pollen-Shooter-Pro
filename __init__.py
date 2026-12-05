@@ -20,7 +20,7 @@ def _idle_live_refresh():
     if context.screen and getattr(context.screen, "is_animation_playing", False):
         return LIVE_IDLE_INTERVAL
     scene = getattr(context, "scene", None)
-    if scene is not None and hasattr(scene, "pollen_shooter_pro"):
+    if scene is not None and hasattr(scene, "projectile_shooter_pro"):
         if _NEEDS_INITIAL_REHYDRATE:
             _NEEDS_INITIAL_REHYDRATE = False
             try:
@@ -39,14 +39,13 @@ def _on_frame_change(scene, depsgraph=None):
     if rigging.is_sampling():
         return
     if _IS_RENDERING:
-        live_obj = preview.find_live_trajectory()
-        if (
-            live_obj is None
-            or not hasattr(scene, "pollen_shooter_pro")
-            or not scene.pollen_shooter_pro.show_live_preview
-        ):
+        if not hasattr(scene, "projectile_shooter_pro"):
             return
-    if hasattr(scene, "pollen_shooter_pro"):
+        robot_id = properties.get_active_robot_id(scene.projectile_shooter_pro)
+        live_obj = preview.find_live_trajectory(robot_id)
+        if live_obj is None or not scene.projectile_shooter_pro.show_live_preview:
+            return
+    if hasattr(scene, "projectile_shooter_pro"):
         try:
             preview.update_live_aim_preview(
                 bpy.context,
@@ -79,7 +78,7 @@ def _on_file_load(_unused):
     rigging.clear_eval_cache()
     preview.reset_live_cache()
     for scene in bpy.data.scenes:
-        if hasattr(scene, "pollen_shooter_pro"):
+        if hasattr(scene, "projectile_shooter_pro"):
             try:
                 operators.rehydrate_bursts_from_scene(scene, rebuild_missing_previews=True)
             except Exception:

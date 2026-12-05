@@ -4,14 +4,10 @@ from mathutils import Vector
 from . import ballistics, properties, rigging
 
 PREVIEW_COLLECTION = "Projectile Trajectory Previews"
-LEGACY_PREVIEW_COLLECTIONS = ("Pollen Trajectory Previews",)
 TRAIL_COLLECTION = "Projectile Renderable Trails"
-LEGACY_TRAIL_COLLECTIONS = ("Pollen Renderable Trails",)
 TRAJECTORY_PREFIX = "Projectile_Trajectory_Burst_"
 LIVE_TRAJECTORY_NAME = "Projectile_Trajectory_Live"
-LEGACY_LIVE_TRAJECTORY_NAMES = ("Pollen_Trajectory_Live",)
 TRAIL_PREFIX = "Projectile_Trail_"
-LEGACY_TRAIL_PREFIXES = ("Pollen_Trail_",)
 
 _LAST_LIVE_KEY = None
 
@@ -22,9 +18,8 @@ def reset_live_cache():
 
 
 def get_preview_collection(scene):
-    collection_names = (PREVIEW_COLLECTION,) + LEGACY_PREVIEW_COLLECTIONS
     col = next(
-        (c for c in scene.collection.children if c.name.startswith(collection_names)),
+        (c for c in scene.collection.children if c.name.startswith(PREVIEW_COLLECTION)),
         None,
     )
     if col is None:
@@ -34,9 +29,8 @@ def get_preview_collection(scene):
 
 
 def get_trail_collection(scene):
-    collection_names = (TRAIL_COLLECTION,) + LEGACY_TRAIL_COLLECTIONS
     col = next(
-        (c for c in scene.collection.children if c.name.startswith(collection_names)),
+        (c for c in scene.collection.children if c.name.startswith(TRAIL_COLLECTION)),
         None,
     )
     if col is None:
@@ -45,12 +39,26 @@ def get_trail_collection(scene):
     return col
 
 
-def find_live_trajectory():
-    for name in (LIVE_TRAJECTORY_NAME,) + LEGACY_LIVE_TRAJECTORY_NAMES:
-        obj = bpy.data.objects.get(name)
-        if obj is not None:
-            return obj
-    return None
+def find_live_trajectory(robot_id=properties.DEFAULT_ROBOT_ID):
+    if robot_id != properties.DEFAULT_ROBOT_ID:
+        return next(
+            (
+                obj for obj in bpy.data.objects
+                if obj.get("projectile_live_trajectory")
+                and obj.get("projectile_robot_id") == robot_id
+            ),
+            None,
+        )
+    return bpy.data.objects.get(LIVE_TRAJECTORY_NAME)
+
+
+def delete_robot_live_preview(scene, robot_id):
+    for obj in list(scene.objects):
+        if obj.get("projectile_live_trajectory") and obj.get("projectile_robot_id") == robot_id:
+            data = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            if data and data.users == 0 and data.bl_rna.identifier == "Curve":
+                bpy.data.curves.remove(data)
 
 
 def _get_or_create_material(mat_name, color, strength=6.0):
@@ -72,12 +80,16 @@ def _get_or_create_material(mat_name, color, strength=6.0):
     return mat
 
 
-def _status_color(context, status):
+def _status_color(context, status, robot_id=properties.DEFAULT_ROBOT_ID):
     prefs = properties.get_prefs(context)
     if status == "ERROR":
         return tuple(prefs.color_unreachable) if prefs else (1.0, 0.15, 0.15, 1.0)
     if status == "WARN":
         return tuple(prefs.color_warning) if prefs else (1.0, 0.55, 0.0, 1.0)
+    if robot_id != properties.DEFAULT_ROBOT_ID:
+        robot = properties.get_robot_profile(context.scene.projectile_shooter_pro, robot_id)
+        if robot is not None:
+            return tuple(robot.preview_color)
     return tuple(prefs.color_valid) if prefs else (0.0, 1.0, 1.0, 1.0)
 
 
@@ -98,13 +110,17 @@ def _estimate_radius(context, scene, paths):
     return base * mult
 
 
-def delete_burst_preview(frame, scene=None):
+def delete_burst_preview(frame, scene=None, robot_id=None):
     scene = scene or bpy.context.scene
     for obj in list(scene.objects):
         if (
-            obj.get("pollen_trajectory_preview")
-            and not obj.get("pollen_live_trajectory")
-            and int(obj.get("pollen_burst_frame", -1)) == int(frame)
+            obj.get("projectile_trajectory_preview")
+            and not obj.get("projectile_live_trajectory")
+            and int(obj.get("projectile_burst_frame", -1)) == int(frame)
+            and (
+                robot_id is None
+                or obj.get("projectile_robot_id", properties.DEFAULT_ROBOT_ID) == robot_id
+            )
         ):
             data = obj.data
             bpy.data.objects.remove(obj, do_unlink=True)
@@ -113,20 +129,21 @@ def delete_burst_preview(frame, scene=None):
 
 
 def apply_preview_visibility(scene):
-    settings = scene.pollen_shooter_pro
+    settings = scene.projectile_shooter_pro
     for obj in scene.objects:
-        if obj.get("pollen_live_trajectory"):
+        if obj.get("projectile_live_trajectory"):
             obj.hide_viewport = not settings.show_live_preview
-        elif obj.get("pollen_trajectory_preview"):
+        elif obj.get("projectile_trajectory_preview"):
             obj.hide_viewport = not settings.show_previews
 
 
 def update_burst_preview(context, burst, poses=None):
     """Build or update the color-coded 3D trajectory preview curve for a burst."""
     scene = context.scene
-    settings = scene.pollen_shooter_pro
+    settings = scene.projectile_shooter_pro
     frame = int(burst.frame)
-    delete_burst_preview(frame, scene)
+    robot_id = burst.robot_id
+    delete_burst_preview(frame, scene, robot_id)
 
     if poses is None:
         try:
@@ -179,18 +196,22 @@ def update_burst_preview(context, burst, poses=None):
         for idx, pt in enumerate(pts):
             spline.points[idx].co = (pt.x, pt.y, pt.z, 1.0)
 
-    obj = bpy.data.objects.new("%s%d" % (TRAJECTORY_PREFIX, frame), curve_data)
+    suffix = "" if robot_id == properties.DEFAULT_ROBOT_ID else "_R%s" % robot_id[:12]
+    obj = bpy.data.objects.new("%s%d%s" % (TRAJECTORY_PREFIX, frame, suffix), curve_data)
     col.objects.link(obj)
-    obj["pollen_trajectory_preview"] = True
-    obj["pollen_burst_frame"] = frame
+    obj["projectile_trajectory_preview"] = True
+    obj["projectile_burst_frame"] = frame
+    obj["projectile_robot_id"] = robot_id
     obj.hide_viewport = not settings.show_previews
     obj.hide_render = True
     obj.show_in_front = True
     obj.display_type = "SOLID"
 
-    color = _status_color(context, worst_status)
+    color = _status_color(context, worst_status, robot_id)
     obj.color = color
-    mat = _get_or_create_material("Projectile Preview %s" % worst_status, color)
+    mat = _get_or_create_material(
+        "Projectile Preview %s %s" % (robot_id, worst_status), color
+    )
     curve_data.materials.append(mat)
     return obj
 
@@ -207,43 +228,43 @@ def update_live_aim_preview(
     if rigging.is_sampling():
         return
     scene = context.scene
-    settings = scene.pollen_shooter_pro
-    muzzle = settings.muzzle_object
-    target = settings.target_object
+    settings = scene.projectile_shooter_pro
+    robot_id = properties.get_active_robot_id(settings)
+    config = properties.get_robot_config(settings, robot_id)
+    muzzle = config.muzzle_object
+    target = config.target_object
     if muzzle is None or target is None:
         return
 
     cur_frame = int(scene.frame_current)
-    # Pick parameters from the most recent burst at/before playhead, or global defaults
-    prior = [b for b in settings.bursts if int(b.frame) <= cur_frame]
-    ref_burst = max(prior, key=lambda b: int(b.frame)) if prior else None
+    # Live aiming uses the most recent burst's explicit parameters.
+    matching_bursts = [
+        b for b in settings.bursts
+        if b.robot_id == robot_id
+    ]
+    prior = [b for b in matching_bursts if int(b.frame) <= cur_frame]
+    ref_burst = (
+        max(prior, key=lambda b: int(b.frame))
+        if prior
+        else min(matching_bursts, key=lambda b: int(b.frame), default=None)
+    )
+    if ref_burst is None:
+        delete_robot_live_preview(scene, robot_id)
+        return
 
-    # Use scene settings until a burst explicitly overrides the aim mode.
-    if ref_burst is not None:
-        speed = float(ref_burst.speed)
-        angle = float(ref_burst.angle)
-        target_entry_angle = (
-            float(settings.target_entry_angle)
-            if ref_burst.aim_mode == "INHERIT"
-            else float(ref_burst.target_entry_angle)
-        )
-        height = float(ref_burst.height_offset)
-        drag = float(ref_burst.linear_drag)
-        aim_mode = settings.aim_mode if ref_burst.aim_mode == "INHERIT" else ref_burst.aim_mode
-        if ref_burst.target_override is not None:
-            target = ref_burst.target_override
-    else:
-        speed = float(settings.default_speed)
-        angle = float(settings.default_angle)
-        target_entry_angle = float(settings.target_entry_angle)
-        height = float(settings.default_height_offset)
-        drag = float(settings.default_linear_drag)
-        aim_mode = settings.aim_mode
+    speed = float(ref_burst.speed)
+    angle = float(ref_burst.angle)
+    target_entry_angle = float(ref_burst.target_entry_angle)
+    height = float(ref_burst.height_offset)
+    drag = float(ref_burst.linear_drag)
+    aim_mode = ref_burst.aim_mode
+    if ref_burst.target_override is not None:
+        target = ref_burst.target_override
 
     # Render callbacks may not safely request a new dependency graph.
     if depsgraph is None and not is_rendering:
         depsgraph = context.evaluated_depsgraph_get()
-    vel_ref = rigging.find_velocity_reference(settings, muzzle)
+    vel_ref = rigging.find_velocity_reference(config, muzzle)
     if depsgraph is None:
         muzzle_world = muzzle.matrix_world
         vel_ref_world = vel_ref.matrix_world
@@ -258,11 +279,12 @@ def update_live_aim_preview(
         cur_frame,
         vel_ref_world.translation,
         target_world.translation,
+        robot_id,
     )
     fps = float(scene.render.fps) / float(scene.render.fps_base)
 
-    prev_cached = rigging.get_cached_eval_position(scene.name, cur_frame - 1)
-    next_cached = rigging.get_cached_eval_position(scene.name, cur_frame + 1)
+    prev_cached = rigging.get_cached_eval_position(scene.name, cur_frame - 1, robot_id)
+    next_cached = rigging.get_cached_eval_position(scene.name, cur_frame + 1, robot_id)
     complex_motion = (
         rigging.has_non_fcurve_motion(vel_ref)
         or rigging.has_non_fcurve_motion(target)
@@ -275,7 +297,7 @@ def update_live_aim_preview(
         sampled = rigging.sample_world_matrices(context, (vel_ref, target), (cur_frame - 1,))
         p_vel = sampled[cur_frame - 1][vel_ref.name].translation
         p_tgt = sampled[cur_frame - 1][target.name].translation
-        rigging.record_eval_position(scene.name, cur_frame - 1, p_vel, p_tgt)
+        rigging.record_eval_position(scene.name, cur_frame - 1, p_vel, p_tgt, robot_id)
         robot_vel = (vel_ref_world.translation - p_vel) * fps
         target_vel = (target_world.translation - p_tgt) * fps
     elif complex_motion and next_cached is not None:
@@ -290,9 +312,14 @@ def update_live_aim_preview(
         target_vel = (t_cur - t_prev) * fps
 
     cache_key = (
+        robot_id,
         cur_frame,
         aim_mode,
-        settings.use_hardware_limits,
+        config.use_hardware_limits,
+        round(config.min_speed, 2),
+        round(config.max_speed, 2),
+        round(config.min_angle, 2),
+        round(config.max_angle, 2),
         round(speed, 2),
         round(angle, 2),
         round(target_entry_angle, 2),
@@ -301,12 +328,13 @@ def update_live_aim_preview(
         tuple(round(v, 3) for v in muzzle_world.translation),
         tuple(round(v, 3) for v in target_world.translation),
         tuple(round(v, 3) for v in robot_vel),
+        tuple(round(v, 3) for v in target_vel),
         tuple(round(v, 3) for v in scene.gravity),
     )
     if (
         not force
         and cache_key == _LAST_LIVE_KEY
-        and find_live_trajectory() is not None
+        and find_live_trajectory(robot_id) is not None
     ):
         return
     _LAST_LIVE_KEY = cache_key
@@ -315,11 +343,11 @@ def update_live_aim_preview(
     delta = target_world.translation - p0
     gravity = Vector(scene.gravity)
     limits = {
-        "enabled": settings.use_hardware_limits,
-        "min_speed": settings.min_speed,
-        "max_speed": settings.max_speed,
-        "min_angle": settings.min_angle,
-        "max_angle": settings.max_angle,
+        "enabled": config.use_hardware_limits,
+        "min_speed": config.min_speed,
+        "max_speed": config.max_speed,
+        "min_angle": config.min_angle,
+        "max_angle": config.max_angle,
     }
     v_world, _muzzle_vel, flight_time, status, telemetry, _ = ballistics.solve_shot(
         p0=p0,
@@ -340,12 +368,12 @@ def update_live_aim_preview(
         prev_sup = properties.SUPPRESS_UPDATES
         properties.SUPPRESS_UPDATES = True
         try:
-            settings.live_status = status
-            settings.live_speed = telemetry["muzzle_speed"]
-            settings.live_angle = telemetry["muzzle_angle"]
-            settings.live_flight_time = telemetry["flight_time"]
-            settings.live_apex = telemetry["apex"]
-            settings.live_entry_angle = telemetry["entry_angle"]
+            config.live_status = status
+            config.live_speed = telemetry["muzzle_speed"]
+            config.live_angle = telemetry["muzzle_angle"]
+            config.live_flight_time = telemetry["flight_time"]
+            config.live_apex = telemetry["apex"]
+            config.live_entry_angle = telemetry["entry_angle"]
         finally:
             properties.SUPPRESS_UPDATES = prev_sup
 
@@ -362,9 +390,12 @@ def update_live_aim_preview(
         linear_drag=drag,
     )
 
-    obj = find_live_trajectory()
+    obj = find_live_trajectory(robot_id)
     prefs = properties.get_prefs(context)
-    live_color = tuple(prefs.color_live) if prefs else (1.0, 0.9, 0.0, 1.0)
+    if robot_id != properties.DEFAULT_ROBOT_ID:
+        live_color = tuple(config.preview_color)
+    else:
+        live_color = tuple(prefs.color_live) if prefs else (1.0, 0.9, 0.0, 1.0)
     if status == "ERROR":
         live_color = _status_color(context, "ERROR")
     elif status == "WARN":
@@ -372,17 +403,23 @@ def update_live_aim_preview(
 
     if obj is None or obj.type != "CURVE":
         col = get_preview_collection(scene)
-        curve_data = bpy.data.curves.new(LIVE_TRAJECTORY_NAME, type="CURVE")
+        live_name = (
+            LIVE_TRAJECTORY_NAME
+            if robot_id == properties.DEFAULT_ROBOT_ID
+            else "%s_%s" % (LIVE_TRAJECTORY_NAME, robot_id[:12])
+        )
+        curve_data = bpy.data.curves.new(live_name, type="CURVE")
         curve_data.dimensions = "3D"
         curve_data.resolution_u = 1
         curve_data.bevel_resolution = 2
         curve_data.use_fill_caps = True
         spline = curve_data.splines.new("POLY")
         spline.points.add(len(points) - 1)
-        obj = bpy.data.objects.new(LIVE_TRAJECTORY_NAME, curve_data)
+        obj = bpy.data.objects.new(live_name, curve_data)
         col.objects.link(obj)
-        obj["pollen_trajectory_preview"] = True
-        obj["pollen_live_trajectory"] = True
+        obj["projectile_trajectory_preview"] = True
+        obj["projectile_live_trajectory"] = True
+        obj["projectile_robot_id"] = robot_id
         obj.hide_render = True
         obj.show_in_front = True
         obj.display_type = "SOLID"
@@ -397,7 +434,9 @@ def update_live_aim_preview(
 
     obj.hide_viewport = not settings.show_live_preview
     obj.color = live_color
-    mat = _get_or_create_material("Projectile Live Aim Preview", live_color)
+    mat = _get_or_create_material(
+        "Projectile Live Aim Preview %s" % robot_id, live_color
+    )
     if not curve_data.materials:
         curve_data.materials.append(mat)
     else:
@@ -416,19 +455,22 @@ def generate_renderable_trails(context, burst):
     """Create render-visible animated glowing trajectory curves synced to each shot's flight."""
     scene = context.scene
     frame = int(burst.frame)
+    robot_id = burst.robot_id
     poses, worst_status, _, _ = rigging.compute_burst_poses(context, scene, burst)
     if not poses:
         return 0
 
-    delete_renderable_trails(frame, scene)
+    delete_renderable_trails(frame, scene, robot_id)
 
     col = get_trail_collection(scene)
     gravity = Vector(scene.gravity)
     fps = float(scene.render.fps) / float(scene.render.fps_base)
     world = scene.rigidbody_world
     substeps = world.substeps_per_frame if world else 10
-    color = _status_color(context, worst_status)
-    mat = _get_or_create_material("Projectile Renderable Trail", color, strength=8.0)
+    color = _status_color(context, worst_status, robot_id)
+    mat = _get_or_create_material(
+        "Projectile Renderable Trail %s" % robot_id, color, strength=8.0
+    )
 
     created = 0
     for idx, shot in enumerate(poses, 1):
@@ -444,7 +486,9 @@ def generate_renderable_trails(context, burst):
             substeps=substeps,
             linear_drag=float(burst.linear_drag),
         )
-        curve_data = bpy.data.curves.new("%s%d_%02d" % (TRAIL_PREFIX, frame, idx), type="CURVE")
+        suffix = "" if robot_id == properties.DEFAULT_ROBOT_ID else "_R%s" % robot_id[:12]
+        trail_name = "%s%d%s_%02d" % (TRAIL_PREFIX, frame, suffix, idx)
+        curve_data = bpy.data.curves.new(trail_name, type="CURVE")
         curve_data.dimensions = "3D"
         curve_data.resolution_u = 2
         curve_data.bevel_depth = _estimate_radius(context, scene, [pts]) * 1.4
@@ -457,11 +501,12 @@ def generate_renderable_trails(context, burst):
         for p_idx, pt in enumerate(pts):
             spline.points[p_idx].co = (pt.x, pt.y, pt.z, 1.0)
 
-        obj = bpy.data.objects.new("%s%d_%02d" % (TRAIL_PREFIX, frame, idx), curve_data)
+        obj = bpy.data.objects.new(trail_name, curve_data)
         col.objects.link(obj)
         obj.hide_render = False
-        obj["pollen_renderable_trail"] = True
-        obj["pollen_burst_frame"] = frame
+        obj["projectile_renderable_trail"] = True
+        obj["projectile_burst_frame"] = frame
+        obj["projectile_robot_id"] = robot_id
 
         # Animate bevel_factor_end drawing from 0 -> 1 during flight, then fade tail out
         curve_data.bevel_factor_start = 0.0
@@ -482,21 +527,25 @@ def generate_renderable_trails(context, burst):
     return created
 
 
-def delete_renderable_trails(frame=None, scene=None):
+def delete_renderable_trails(frame=None, scene=None, robot_id=None):
     """Remove trail curves for one burst, or all bursts when frame is None."""
     scene = scene or bpy.context.scene
-    if frame is None:
-        prefixes = (TRAIL_PREFIX,) + LEGACY_TRAIL_PREFIXES
-    else:
-        prefixes = tuple(
-            "%s%d_" % (prefix, int(frame))
-            for prefix in (TRAIL_PREFIX,) + LEGACY_TRAIL_PREFIXES
-        )
     removed = 0
+    frame_prefix = "%s%d_" % (TRAIL_PREFIX, int(frame)) if frame is not None else ""
     for obj in list(bpy.data.objects):
-        if obj.name.startswith(prefixes) or (
-            obj.get("pollen_renderable_trail")
-            and (frame is None or int(obj.get("pollen_burst_frame", -1)) == int(frame))
+        is_trail = obj.name.startswith(TRAIL_PREFIX) or obj.get("projectile_renderable_trail")
+        frame_matches = (
+            frame is None
+            or int(obj.get("projectile_burst_frame", -1)) == int(frame)
+            or obj.name.startswith(frame_prefix)
+        )
+        if (
+            is_trail
+            and frame_matches
+            and (
+                robot_id is None
+                or obj.get("projectile_robot_id", properties.DEFAULT_ROBOT_ID) == robot_id
+            )
         ):
             data = obj.data
             bpy.data.objects.remove(obj, do_unlink=True)

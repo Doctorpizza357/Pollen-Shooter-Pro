@@ -9,12 +9,11 @@ TRAJECTORY_PREFIX = "Projectile_Trajectory_Burst_"
 LIVE_TRAJECTORY_NAME = "Projectile_Trajectory_Live"
 TRAIL_PREFIX = "Projectile_Trail_"
 
-_LAST_LIVE_KEY = None
+_LAST_LIVE_KEYS = {}
 
 
 def reset_live_cache():
-    global _LAST_LIVE_KEY
-    _LAST_LIVE_KEY = None
+    _LAST_LIVE_KEYS.clear()
 
 
 def get_preview_collection(scene):
@@ -223,17 +222,50 @@ def update_live_aim_preview(
     depsgraph=None,
     is_rendering=False,
 ):
-    """Update the live-aim trajectory curve and live telemetry for the current playhead frame."""
-    global _LAST_LIVE_KEY
+    """Update every configured robot's live trajectory and telemetry."""
     if rigging.is_sampling():
         return
     scene = context.scene
     settings = scene.projectile_shooter_pro
-    robot_id = properties.get_active_robot_id(settings)
+    robot_ids = [properties.DEFAULT_ROBOT_ID]
+    robot_ids.extend(
+        robot.uid
+        for robot in settings.robots
+        if robot.uid and robot.uid != properties.DEFAULT_ROBOT_ID
+    )
+    configured_robot_ids = set(robot_ids)
+    for cache_scene, cache_robot_id in tuple(_LAST_LIVE_KEYS):
+        if cache_scene == scene.name and cache_robot_id not in configured_robot_ids:
+            del _LAST_LIVE_KEYS[(cache_scene, cache_robot_id)]
+
+    for robot_id in robot_ids:
+        _update_live_aim_preview_for_robot(
+            context,
+            robot_id,
+            force=force,
+            allow_frame_sample=allow_frame_sample,
+            depsgraph=depsgraph,
+            is_rendering=is_rendering,
+        )
+
+
+def _update_live_aim_preview_for_robot(
+    context,
+    robot_id,
+    force=False,
+    allow_frame_sample=False,
+    depsgraph=None,
+    is_rendering=False,
+):
+    """Update one robot's live-aim trajectory and telemetry."""
+    scene = context.scene
+    settings = scene.projectile_shooter_pro
     config = properties.get_robot_config(settings, robot_id)
     muzzle = config.muzzle_object
     target = config.target_object
     if muzzle is None or target is None:
+        delete_robot_live_preview(scene, robot_id)
+        _LAST_LIVE_KEYS.pop((scene.name, robot_id), None)
         return
 
     cur_frame = int(scene.frame_current)
@@ -250,6 +282,7 @@ def update_live_aim_preview(
     )
     if ref_burst is None:
         delete_robot_live_preview(scene, robot_id)
+        _LAST_LIVE_KEYS.pop((scene.name, robot_id), None)
         return
 
     speed = float(ref_burst.speed)
@@ -333,11 +366,11 @@ def update_live_aim_preview(
     )
     if (
         not force
-        and cache_key == _LAST_LIVE_KEY
+        and cache_key == _LAST_LIVE_KEYS.get((scene.name, robot_id))
         and find_live_trajectory(robot_id) is not None
     ):
         return
-    _LAST_LIVE_KEY = cache_key
+    _LAST_LIVE_KEYS[(scene.name, robot_id)] = cache_key
 
     p0 = muzzle_world.translation + Vector((0.0, 0.0, height))
     delta = target_world.translation - p0

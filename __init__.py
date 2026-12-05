@@ -41,9 +41,10 @@ def _on_frame_change(scene, depsgraph=None):
     if _IS_RENDERING:
         if not hasattr(scene, "projectile_shooter_pro"):
             return
-        robot_id = properties.get_active_robot_id(scene.projectile_shooter_pro)
-        live_obj = preview.find_live_trajectory(robot_id)
-        if live_obj is None or not scene.projectile_shooter_pro.show_live_preview:
+        if (
+            not scene.projectile_shooter_pro.show_live_preview
+            or not any(obj.get("projectile_live_trajectory") for obj in scene.objects)
+        ):
             return
     if hasattr(scene, "projectile_shooter_pro"):
         try:
